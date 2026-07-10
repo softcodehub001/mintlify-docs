@@ -31,7 +31,16 @@
         "group": "Référence API",
         "openapi": "/api-reference/openapi.json"
       }
-    ]
+    ],
+    "global": {
+      "anchors": [
+        {
+          "anchor": "Blog",
+          "icon": "newspaper",
+          "href": "https://membup.com/blog"
+        }
+      ]
+    }
   },
   "logo": {
     "light": "/logo/light.svg",
