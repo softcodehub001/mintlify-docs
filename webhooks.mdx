@@ -1,0 +1,84 @@
+---
+title: "Webhooks"
+description: "Configurer, recevoir et vérifier les notifications sortantes"
+---
+
+PayHub notifie **votre serveur** des événements de paiement de votre application. (Les webhooks
+*entrants* fournisseur → PayHub sont gérés en interne — vous n'avez rien à y faire.)
+
+## Configurer (dashboard, JWT)
+
+Le webhook se configure **par application** — permission `manage_gateways`.
+
+| Action | Endpoint |
+|--------|----------|
+| Lire la config | `GET /v1/apps/{application}/webhook` → `{ "webhook_url": …, "has_secret": true }` |
+| Définir / effacer l'URL | `PUT /v1/apps/{application}/webhook` — `{ "webhook_url": "https://…" }` (`null` désactive) |
+| (Re)générer le secret | `POST /v1/apps/{application}/webhook/secret` → `{ "secret": "whsec_…" }` |
+
+<Warning>
+  Le **secret de signature n'est affiché qu'une seule fois**, à sa génération — conservez-le. En
+  cas de perte, régénérez-le (les anciennes signatures deviennent alors invalides).
+</Warning>
+
+### Contraintes sur l'URL (protection SSRF)
+
+L'URL doit être une **URL `https` publique**. Sont **refusées** (à l'enregistrement **et** à
+l'envoi) : les adresses internes/privées, loopback, link-local, les métadonnées cloud
+(`169.254.169.254`), les schemes non-`https` et les ports non standard. Les **redirections ne sont
+pas suivies** (un `3xx` est traité comme un échec de livraison).
+
+## Format reçu
+
+```http
+POST https://votre-domaine.com/webhook
+X-Hub-Event: payment.success
+X-Hub-Delivery: <id de livraison>
+X-Hub-Signature: <hmac sha256 du corps brut>
+Content-Type: application/json
+
+{
+  "event": "payment.success",
+  "payment": {
+    "id": "9b1f…",
+    "status": "success",
+    "amount_minor": 150000,
+    "currency": "XOF",
+    "external_reference": "order-1"
+  }
+}
+```
+
+**Événements émis** : `payment.success` et `payment.failed` (nom = `payment.<statut>`).
+
+## Vérifier la signature
+
+`X-Hub-Signature` = `HMAC-SHA256(corps_brut, webhook_secret)` de l'application.
+
+```php
+$payload  = $request->getContent();
+$expected = hash_hmac('sha256', $payload, $webhookSecret);
+
+if (! hash_equals($expected, $request->header('X-Hub-Signature', ''))) {
+    abort(401); // rejeter
+}
+```
+
+<Warning>
+  Comparez toujours avec `hash_equals`. Signez/vérifiez le **corps brut**, pas un JSON
+  re-sérialisé.
+</Warning>
+
+## Livraison & réessais
+
+- Livraison **asynchrone** (file d'attente), signée HMAC-SHA256.
+- **5 tentatives** avec back-off `60 s → 5 min → 15 min → 1 h` ; tout code **hors `2xx`** est un
+  échec et déclenche un réessai.
+- Après épuisement (ou URL refusée par la protection SSRF), la livraison est marquée **échouée**
+  (dead-letter) et n'est plus réessayée.
+
+## Bonnes pratiques
+
+<Check>Répondez `2xx` rapidement, puis traitez de façon asynchrone.</Check>
+<Check>Dédupliquez sur `X-Hub-Delivery` (ou `payment.id` + `event`) — un événement peut être livré plus d'une fois.</Check>
+<Check>Le statut fait foi : ne créditez la commande que sur `payment.success`.</Check>

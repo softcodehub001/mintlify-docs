@@ -1,0 +1,68 @@
+---
+title: "Erreurs & idempotence"
+description: "Format d'erreur, codes HTTP, erreurs métier et stratégie de retry"
+---
+
+## Format d'erreur
+
+Les erreurs renvoient un corps JSON :
+
+```json
+{ "error": "Message lisible" }
+```
+
+Les erreurs de validation (`422`) suivent le format Laravel :
+
+```json
+{ "message": "…", "errors": { "amount_minor": ["…"] } }
+```
+
+## Codes HTTP
+
+| Code | Signification |
+|------|---------------|
+| `200` | Succès |
+| `201` | Ressource créée (paiement, remboursement, lien) |
+| `401` | Authentification manquante ou invalide (clé/signature/JWT) |
+| `403` | Authentifié mais non autorisé (RBAC, ou clé d'un autre compte) |
+| `404` | Ressource introuvable (ou sous-domaine/tenant inconnu) |
+| `422` | Entrée invalide ou règle métier non respectée |
+| `429` | Trop de requêtes (rate limiting) |
+| `5xx` | Erreur serveur / fournisseur |
+
+## Erreurs métier fréquentes (422)
+
+| Message | Cause |
+|---------|-------|
+| `A valid Idempotency-Key header is required` | en-tête `Idempotency-Key` absent ou < 8 caractères |
+| `No provider available …` | aucun fournisseur éligible (pays/méthode/**environnement**) |
+| `Refund not allowed …` | paiement non remboursable (statut, montant déjà remboursé) |
+| `Invalid amount for this payment link` | montant hors bornes min/max d'un lien à montant libre |
+| `No application configured for this account` | aucune application active sur le compte |
+
+## Idempotence
+
+`POST /v1/payments` **exige** l'en-tête `Idempotency-Key` (≥ 8 caractères).
+
+- Réutiliser **la même clé** pour le même paiement → retourne le paiement déjà créé, sans le
+  dupliquer (sûr en cas de retry réseau).
+- Utiliser **une clé différente** crée un nouveau paiement.
+
+<Tip>
+  Générez une clé unique par tentative logique de paiement (ex. un UUID stocké côté commande), et
+  rejouez-la **à l'identique** lors des retries.
+</Tip>
+
+## Stratégie de retry recommandée
+
+<Steps>
+  <Step title="Retenter uniquement les erreurs transitoires">
+    Erreurs réseau, `5xx` ou `429`, avec back-off exponentiel.
+  </Step>
+  <Step title="Ne jamais retenter un 422 sans corriger l'entrée">
+    C'est une erreur définitive (validation ou règle métier).
+  </Step>
+  <Step title="Rejouer la même Idempotency-Key">
+    Sur tout retry de création de paiement.
+  </Step>
+</Steps>

@@ -1,47 +1,113 @@
 ---
-title: "Quickstart"
-description: "Begin with a guide on the fastest path to a successful outcome"
+title: "Démarrage rapide"
+description: "Encaisser un premier paiement en serveur-à-serveur"
 ---
 
-Describe how someone begins using your product. What is the first thing they need to do? Are there any prerequisites?
+Ce guide vous mène de l'inscription au premier paiement encaissé.
 
-A quickstart should take someone from zero to using your product. They'll get a quick win and a sense of what they can accomplish.
+## Prérequis
 
-## Prerequisites
+Pour encaisser en réel, il vous faut :
 
-Before you begin, you must have:
+1. Un **compte** et une **application** active avec une paire de clés (fournis par l'inscription).
+2. Au moins un **fournisseur** connecté (ex. Fedapay) et une **règle de routage**.
 
-- Requirement one (for example, Node.js 18+, a free account, an API key)
-- Requirement two (for example, a compatible device, a compatible browser, a compatible operating system)
+<Note>
+  Un compte démarre en **sandbox**. L'encaissement réel n'est possible qu'une fois un fournisseur
+  connecté en `live`. Voir [Fournisseurs & routage](/providers).
+</Note>
 
-## Get started
+## Étapes
 
 <Steps>
-  <Step title="Install">
-    Describe how to install your product or sign up.
+  <Step title="S'inscrire (self-service)">
+    Une seule requête provisionne **compte + propriétaire + application + clés API**.
 
-    ```bash
-    npm install your-package
+    ```http
+    POST https://payhub.com/api/v1/register
+    Content-Type: application/json
+
+    {
+      "company_name": "Acme Corp",
+      "subdomain": "acme",
+      "name": "Alice Owner",
+      "email": "alice@acme.com",
+      "password": "Sup3rSecret",
+      "password_confirmation": "Sup3rSecret"
+    }
+    ```
+
+    Réponse `201` — le **secret n'est affiché qu'une seule fois** :
+
+    ```json
+    {
+      "account":     { "subdomain": "acme", "dashboard_url": "https://acme.payhub.com", "mode": "sandbox" },
+      "application": { "name": "Default", "environment": "test" },
+      "api_key":     { "public": "pk_test_…", "secret": "sk_test_…" }
+    }
     ```
   </Step>
-  <Step title="Configure">
-    Describe any setup or configuration needed before first use.
 
-    ```bash
-    your-cli init
+  <Step title="Créer un paiement">
+    Signez le **corps brut** en HMAC-SHA256 (voir [Authentification](/authentication)).
+
+    ```http
+    POST https://acme.payhub.com/api/v1/payments
+    X-API-Key: pk_test_…
+    X-API-Signature: <hmac sha256 du corps>
+    Idempotency-Key: 8f3c…            # ≥ 8 caractères, unique par paiement
+    Content-Type: application/json
+
+    {
+      "amount_minor": 150000,          // 1 500 XOF
+      "currency": "XOF",
+      "country_code": "BJ",
+      "payment_method": "momo",
+      "external_reference": "cmd_4711",
+      "callback_url": "https://acme.com/return",
+      "metadata": { "order_id": "4711" }
+    }
+    ```
+
+    Réponse `201` — redirigez le client vers la `checkout_url` :
+
+    ```json
+    {
+      "data": {
+        "id": "9b1f…",
+        "status": "pending",
+        "amount_minor": 150000,
+        "currency": "XOF",
+        "environment": "sandbox",
+        "transactions": [
+          { "provider": "fedapay", "checkout_url": "https://checkout.fedapay…/…" }
+        ]
+      }
+    }
     ```
   </Step>
-  <Step title="Run it">
-    Show the first thing a user does to see it working.
 
-    ```bash
-    your-cli start
+  <Step title="Suivre le statut">
+    Trois options :
+
+    - **Webhook sortant** signé (recommandé) — voir [Webhooks](/webhooks).
+    - **Polling** : `GET /v1/payments/{id}` (signez la chaîne vide).
+    - PayHub résout aussi le statut via les webhooks entrants du fournisseur.
+
+    Cycle de vie : `pending → processing → success | failed`, puis `refunded` le cas échéant.
+  </Step>
+
+  <Step title="Rembourser (optionnel)">
+    ```http
+    POST https://acme.payhub.com/api/v1/payments/{id}/refund
+    { "amount_minor": 50000, "reason": "Article indisponible" }
     ```
+
+    Remboursement partiel via `amount_minor` ; **omettez-le** pour un remboursement total.
   </Step>
 </Steps>
 
 <Tip>
-  Give people a way to get help. This could be a link to a support page, a chat with a customer support agent, or a forum for your product.
-
-  Example: Need help? Reach out to us at [support@yourcompany.com](mailto:support@yourcompany.com).
+  Pas d'intégration serveur ? Créez un **lien de paiement** depuis le dashboard et partagez
+  `https://acme.payhub…/l/{slug}`. Voir [Paiements → Liens de paiement](/payments#liens-de-paiement).
 </Tip>

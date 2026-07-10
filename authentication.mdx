@@ -1,0 +1,136 @@
+---
+title: "Authentification"
+description: "HMAC serveur-à-serveur, JWT dashboard, gestion des clés API et scopes"
+---
+
+PayHub expose **trois** régimes d'accès selon le contexte. Le **compte** (tenant) est toujours
+résolu par le sous-domaine : `https://{compte}.payhub…`.
+
+| Contexte | Routes | Mécanisme |
+|----------|--------|-----------|
+| Serveur-à-serveur (intégration) | `/v1/payments*`, `/v1/account` | **Clé API + signature HMAC** |
+| Dashboard (back-office) | `/v1/auth/*`, `/v1/apps/*` | **JWT** (Bearer) |
+| Liens de paiement (client final) | `/v1/links/*` | Aucune |
+
+## Serveur-à-serveur — HMAC SHA-256
+
+Chaque requête authentifiée porte deux en-têtes :
+
+| En-tête | Valeur |
+|---------|--------|
+| `X-API-Key` | clé publique de l'application (`pk_test_…` ou `pk_live_…`) |
+| `X-API-Signature` | `HMAC-SHA256(corps_brut, secret)` en hexadécimal |
+
+La signature porte sur le **corps brut exact** de la requête. Pour un `GET` sans corps, signez la
+chaîne vide.
+
+<Warning>
+  Sérialisez le JSON **une seule fois** et signez cette même chaîne — ne re-sérialisez pas après
+  signature, sinon l'ordre des clés ou les espaces changent et invalident la signature.
+</Warning>
+
+<CodeGroup>
+```php PHP
+$secret = 'sk_test_…'; // secret de l'application (jamais exposé côté client)
+$body   = json_encode([
+    'amount_minor'       => 150000,
+    'currency'           => 'XOF',
+    'country_code'       => 'BJ',
+    'payment_method'     => 'momo',
+    'external_reference' => 'cmd_4711',
+], JSON_THROW_ON_ERROR);
+
+$signature = hash_hmac('sha256', $body, $secret);
+
+$response = Http::withBody($body, 'application/json')
+    ->withHeaders([
+        'X-API-Key'       => 'pk_test_…',
+        'X-API-Signature' => $signature,
+        'Idempotency-Key' => (string) Str::uuid(),
+    ])
+    ->post('https://acme.payhub.com/api/v1/payments');
+```
+
+```bash cURL
+BODY='{"amount_minor":150000,"currency":"XOF","country_code":"BJ","payment_method":"momo","external_reference":"cmd_4711"}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')
+
+curl https://acme.payhub.com/api/v1/payments \
+  -H "X-API-Key: $PUBLIC_KEY" \
+  -H "X-API-Signature: $SIG" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "$BODY"
+```
+</CodeGroup>
+
+### Réponses d'échec (401 / 403)
+
+| Message | Cause |
+|---------|-------|
+| `Missing API credentials` | en-tête `X-API-Key` ou `X-API-Signature` absent |
+| `Invalid or inactive API key` | clé inconnue, révoquée ou expirée |
+| `Invalid signature` | la signature ne correspond pas au corps |
+| `API key does not belong to this account` (403) | la clé appartient à un autre sous-domaine |
+
+La comparaison de signature utilise `hash_equals` (résistant aux attaques temporelles).
+
+## Environnements (test et live)
+
+Chaque clé est **`test`** ou **`live`**, ce qui fixe son préfixe (`pk_test_`/`pk_live_`,
+`sk_test_`/`sk_live_`) et **pilote l'exécution** :
+
+- une clé **test** opère en **sandbox** ; une clé **live** en **production** ;
+- un paiement est **étiqueté** avec cet environnement dès sa création ;
+- le **routage tient compte de l'environnement** : une clé `live` n'élit qu'un fournisseur
+  disposant d'une connexion **live**. Sans connexion live, le paiement est **refusé en amont**
+  (`422 No provider available`) plutôt que créé puis échoué.
+
+## Gestion des clés (dashboard, par application)
+
+Les clés se gèrent **par application** sous `/v1/apps/{application}/api-keys` (permission
+`access_api_keys`).
+
+| Méthode | Route | Effet |
+|---------|-------|-------|
+| `GET` | `/api-keys` | lister (name, `environment`, `last_four`, statut ; secret masqué) |
+| `POST` | `/api-keys` | créer — `{ "name", "environment": "test\|live", "scopes": [...] }` (secret renvoyé **une fois**) |
+| `POST` | `/api-keys/{id}/rotate` | **rotation** : nouvelle clé + expiration planifiée de l'ancienne |
+| `DELETE` | `/api-keys/{id}` | révoquer (effet immédiat) |
+
+<Note>
+  **Rotation sans coupure** : après un `rotate`, l'ancienne clé reste valable pendant une période
+  de grâce (défaut **24 h**) puis expire — le temps de basculer vos intégrations.
+</Note>
+
+### Scopes (moindre privilège)
+
+Une clé peut être **restreinte** à un sous-ensemble d'opérations. Une clé **sans scopes** a un
+accès complet (rétrocompatible).
+
+| Scope | Autorise |
+|-------|----------|
+| `account:read` | `GET /v1/account` |
+| `payments:read` | `GET /v1/payments`, `GET /v1/payments/{id}` |
+| `payments:write` | `POST /v1/payments` |
+| `refunds:write` | `POST /v1/payments/{id}/refund` |
+
+Un appel sans le scope requis renvoie **403** :
+`This API key is missing the required scope: <scope>`.
+
+## Dashboard — JWT
+
+```http
+POST /api/v1/auth/login
+{ "email": "owner@acme.com", "password": "…" }
+→ { "access_token": "<jwt>", "token_type": "bearer", "expires_in": 3600 }
+```
+
+Joignez ensuite `Authorization: Bearer <jwt>` à chaque appel dashboard.
+
+- `POST /v1/auth/refresh` — renouvelle le token.
+- `POST /v1/auth/logout` — invalide le token courant.
+- `GET  /v1/auth/me` — utilisateur courant.
+
+Les autorisations fines (RBAC) sont appliquées par permission (ex. `manage_gateways`,
+`view_transactions`). Un utilisateur sans la permission reçoit **403**.

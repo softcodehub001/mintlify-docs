@@ -1,0 +1,95 @@
+---
+title: "Paiements"
+description: "Cycle de vie, remboursement, environnements et liens de paiement"
+---
+
+## Créer un paiement
+
+```http
+POST https://acme.payhub.com/api/v1/payments
+X-API-Key: pk_test_…
+X-API-Signature: <hmac sha256 du corps>
+Idempotency-Key: 8f3c…
+Content-Type: application/json
+
+{
+  "amount_minor": 150000,
+  "currency": "XOF",
+  "country_code": "BJ",
+  "payment_method": "momo",
+  "external_reference": "cmd_4711",
+  "callback_url": "https://acme.com/return",
+  "metadata": { "order_id": "4711" }
+}
+```
+
+<Note>
+  `POST /v1/payments` **exige** l'en-tête `Idempotency-Key` (≥ 8 caractères). Rejouez la **même**
+  clé sur un retry pour éviter les doublons. Voir [Erreurs & idempotence](/errors).
+</Note>
+
+## Cycle de vie
+
+<Steps>
+  <Step title="pending">
+    Paiement créé, en attente de l'action du client (redirection vers `checkout_url`).
+  </Step>
+  <Step title="processing">
+    Le fournisseur traite la transaction.
+  </Step>
+  <Step title="success | failed">
+    Statut final. Un webhook sortant signé vous le notifie (`payment.success` / `payment.failed`).
+  </Step>
+  <Step title="refunded (optionnel)">
+    Après un remboursement total.
+  </Step>
+</Steps>
+
+## Suivre un paiement
+
+```http
+GET https://acme.payhub.com/api/v1/payments/{id}
+X-API-Key: pk_test_…
+X-API-Signature: <hmac de la chaîne vide>
+```
+
+De préférence, laissez le [webhook sortant](/webhooks) vous notifier plutôt que de faire du
+polling.
+
+## Rembourser
+
+```http
+POST https://acme.payhub.com/api/v1/payments/{id}/refund
+{ "amount_minor": 50000, "reason": "Article indisponible" }
+```
+
+Remboursement partiel via `amount_minor` ; **omettez-le** pour un remboursement total. Un paiement
+non remboursable (statut, montant déjà remboursé) renvoie `422`.
+
+## Environnements (sandbox / live)
+
+Chaque paiement est étiqueté `sandbox` ou `live` selon la [clé API](/authentication#environnements-test-et-live)
+utilisée. Côté dashboard, filtrez vos données par environnement :
+
+```http
+GET /v1/apps/{application}/payments?environment=live
+GET /v1/apps/{application}/overview?environment=sandbox
+```
+
+Le paramètre `environment` (∈ `sandbox`, `live`) est **optionnel** — absent, il renvoie les deux.
+
+## Liens de paiement
+
+Pas d'intégration serveur ? Créez un **lien de paiement** depuis le dashboard et partagez son URL :
+
+```
+https://acme.payhub…/l/{slug}
+```
+
+Le client final choisit **pays → méthode → paie** sur une page hébergée. Un lien peut être à
+montant **fixe** ou **libre** (avec bornes min/max), et porter sa propre `webhook_url`.
+
+<Info>
+  Les routes publiques `/v1/links/{slug}*` ne requièrent aucune authentification : la sécurité
+  repose sur le `slug` unique et le statut `active` du lien.
+</Info>

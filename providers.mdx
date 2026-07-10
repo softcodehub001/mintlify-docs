@@ -1,0 +1,55 @@
+---
+title: "Fournisseurs & routage"
+description: "Fournisseurs supportés, règles de routage, fallback et résilience"
+---
+
+PayHub est un **orchestrateur** : il route chaque paiement vers le meilleur fournisseur (PSP)
+disponible, avec repli automatique.
+
+## Fournisseurs
+
+| Fournisseur | Code | Zone / usage | Statut |
+|-------------|------|--------------|--------|
+| Fedapay | `fedapay` | Mobile Money & cartes — Afrique de l'Ouest | **Disponible** |
+| PawaPay | `pawapay` | Mobile Money pan-africain | Prévu |
+| Stripe | `stripe` | Cartes internationales | Prévu |
+
+<Note>
+  Seuls les fournisseurs **disponibles** sont connectables. Les fournisseurs « prévus » ne sont pas
+  encore activables tant que leur intégration n'est pas livrée.
+</Note>
+
+## Connecter un fournisseur
+
+Un fournisseur doit être **connecté à votre application** avec ses identifiants avant tout routage.
+Une application peut connecter **plusieurs comptes du même fournisseur** (distingués par un nom),
+et chaque connexion est en **sandbox** ou **live**.
+
+Le passage en production (`live`) est une action séparée, conditionnée à la présence des
+identifiants live.
+
+## Routage
+
+Le routage choisit le fournisseur selon vos **règles** évaluées par **priorité**, filtrées par :
+
+- `country_code` (ou règle générique si `null`),
+- `payment_method`,
+- bornes de montant (`min` / `max_amount_minor`),
+- `currency`.
+
+Une règle marquée `is_fallback` sert de **repli par défaut**. En l'absence de règle applicable,
+l'API renvoie `422 No provider available`.
+
+<Info>
+  **Routage conscient de l'environnement** : pour une clé `live`, seuls les fournisseurs disposant
+  d'une connexion **live** sont éligibles (et inversement pour `test` / sandbox).
+</Info>
+
+## Résilience
+
+- **Fallback** — si le fournisseur retenu échoue, PayHub bascule vers le suivant éligible.
+- **Circuit breaker** — après un seuil d'échecs, un fournisseur est temporairement retiré du
+  routage, puis re-testé (half-open). Le circuit est **isolé par application** : les incidents d'un
+  marchand n'affectent pas les autres.
+- **Réconciliation** — les paiements restés en attente sont ré-interrogés périodiquement, et les
+  écarts entre l'état local et le rapport fournisseur sont remontés.
